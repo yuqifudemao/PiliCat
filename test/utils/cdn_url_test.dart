@@ -1,6 +1,7 @@
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_select_dialog.dart';
+import 'package:PiliPlus/utils/playback_stall_watch.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,6 +46,79 @@ void main() {
       'dash': {'video': [{'id': 80, 'base_url': cosov}]},
     });
     expect(next.cdnTestUrls(video.dash!.video!.last), [cosov]);
+  });
+
+  test('ordinary playback retries the selected DASH tracks using signed originals', () {
+    final audio = cosov.replaceFirst('video.m4s', 'audio.m4s');
+    final backupAudio = akamai.replaceFirst('video.m4s', 'audio.m4s');
+    final source = PlayUrlModel.fromJson({
+      'dash': {
+        'video': [
+          {'id': 80, 'base_url': cosov, 'backup_url': [akamai, akamai]},
+          {'id': 64, 'base_url': mcdn},
+        ],
+        'audio': [
+          {'id': 30280, 'base_url': audio, 'backup_url': [backupAudio]},
+          {'id': 30216, 'base_url': mcdn},
+        ],
+      },
+    });
+    final selected = source.dash!.video!.firstWhere((item) => item.id == 80);
+    expect(source.playbackBackups(
+      selected: selected, audioId: 30280, videoUrl: cosov, audioUrl: audio,
+    ), [
+      (video: akamai, audio: backupAudio),
+      (video: cosov, audio: backupAudio),
+    ]);
+    expect(source.playbackBackups(
+      selected: selected, audioId: null, videoUrl: cosov, audioUrl: '',
+    ), [(video: akamai, audio: '')]);
+  });
+
+  test('a muxed backup replaces only an entire single-segment video', () {
+    final source = PlayUrlModel()..durl = [Durl(url: cosov, backupUrl: [akamai])];
+    List<({String video, String? audio})> backups() => source.playbackBackups(
+      selected: null, audioId: null, videoUrl: cosov, audioUrl: '',
+    );
+    expect(backups(), [(video: akamai, audio: '')]);
+    source.durl!.add(Durl(url: mcdn));
+    expect(backups(), isEmpty);
+  });
+
+  testWidgets('a stalled stream resumes at its position after buffer and seek progress stop',
+      (tester) async {
+    final watch = PlaybackStallWatch();
+    addTearDown(watch.stop);
+    final retries = <Duration>[];
+    var position = const Duration(seconds: 35);
+    var buffered = position;
+    var seekRevision = 0;
+    var playing = true;
+    void start() => watch.start(
+      () => playing
+          ? (position: position, buffered: buffered, seekRevision: seekRevision)
+          : null,
+      retries.add,
+    );
+    start();
+    buffered += const Duration(seconds: 2);
+    await tester.pump(PlaybackStallWatch.interval);
+    position = buffered;
+    await tester.pump(PlaybackStallWatch.interval);
+    seekRevision++;
+    await tester.pump(PlaybackStallWatch.interval);
+    expect(retries, isEmpty);
+    await tester.pump(PlaybackStallWatch.interval);
+    await tester.pump(PlaybackStallWatch.interval);
+    expect(retries, [const Duration(seconds: 37)]);
+    start();
+    playing = false;
+    await tester.pump(PlaybackStallWatch.interval);
+    playing = true;
+    start();
+    watch.stop(); // Changed video before the interval elapsed.
+    await tester.pump(PlaybackStallWatch.interval);
+    expect(retries, hasLength(1));
   });
 
   test('a probe cannot attribute a fallback URL to a different mirror', () {

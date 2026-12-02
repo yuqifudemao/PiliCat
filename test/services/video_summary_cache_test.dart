@@ -9,6 +9,7 @@ import 'package:PiliPlus/pages/setting/ai_setting/voice_model_dialog.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 
 import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/pages/ai_chat/controller.dart';
 import 'package:PiliPlus/pages/ai_chat/view.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -87,6 +88,7 @@ void main() {
     Hive.init(dir.path);
     GStorage.localCache = await Hive.openBox('localCache');
     GStorage.setting = await Hive.openBox('setting');
+    GStorage.video = await Hive.openBox('video');
   });
   setUp(() => GStorage.localCache.clear());
   tearDownAll(() async {
@@ -199,6 +201,32 @@ void main() {
     expect(result.outline!.single.partOutline!.single.timestamp, 65);
     expect(result.transcript, '[01:05] 原文');
     expect(cache.analyses(episode), isEmpty);
+  });
+
+  testWidgets('popping the video route closes its assistant and episode stream', (tester) async {
+    const tag = 'video-route-dispose';
+    await tester.pumpWidget(GetMaterialApp(home: const SizedBox.shrink()));
+    Get.to<void>(
+      () => const SizedBox.shrink(),
+      routeName: '/video-dispose-test',
+      arguments: {
+        'videoType': VideoType.ugc, 'bvid': episode.bvid, 'aid': 1,
+        'cid': episode.cid, 'heroTag': tag,
+      },
+      binding: BindingsBuilder(() {
+        Get.put(VideoDetailController(), tag: tag);
+        Get.put(AiChatController(heroTag: tag), tag: tag);
+      }),
+    );
+    await tester.pumpAndSettle();
+    final video = Get.find<VideoDetailController>(tag: tag);
+    final chat = Get.find<AiChatController>(tag: tag);
+    Get.back<void>();
+    await tester.pumpAndSettle();
+    expect(video.cid.subject.isClosed, isTrue);
+    expect(chat.isClosed, isTrue);
+    expect(Get.isRegistered<AiChatController>(tag: tag), isFalse);
+    expect(tester.takeException(), isNull);
   });
 
   test('re-entering a video reads the completed answer without a second AI call', () async {

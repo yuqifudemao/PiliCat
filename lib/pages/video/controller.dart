@@ -1043,36 +1043,6 @@ class VideoDetailController extends GetxController
     return null;
   }
 
-  List<({String video, String? audio})> _pgcBackupSources() {
-    if ((_actualVideoType ?? videoType) != VideoType.pgc ||
-        data.dash?.video?.isNotEmpty != true) {
-      return const [];
-    }
-
-    final audio = data.dash?.audio
-        ?.firstWhereOrNull((item) => item.id == currentAudioQa?.code);
-    final originalAudioUrls =
-        audio?.playUrls.where((url) => url.isNotEmpty).toList() ??
-        const <String>[];
-    final preferred = (video: videoUrl!, audio: audioUrl);
-    final backups = <({String video, String? audio})>{};
-    for (final video in firstVideo.playUrls.where((url) => url.isNotEmpty)) {
-      final videoHost = Uri.tryParse(video)?.host;
-      final matchedAudio = originalAudioUrls.firstWhereOrNull(
-        (url) => Uri.tryParse(url)?.host == videoHost,
-      );
-      final candidate = (
-        video: video,
-        audio: matchedAudio ?? originalAudioUrls.firstOrNull ?? audioUrl,
-      );
-      if (candidate != preferred) backups.add(candidate);
-    }
-    for (final audio in originalAudioUrls) {
-      if (audio != audioUrl) backups.add((video: videoUrl!, audio: audio));
-    }
-    return backups.toList();
-  }
-
   Future<void> playerInit({
     bool? autoplay,
     bool autoFullScreenFlag = false,
@@ -1098,7 +1068,12 @@ class VideoDetailController extends GetxController
           : NetworkSource(
               videoSource: videoUrl!,
               audioSource: audioUrl,
-              backups: _pgcBackupSources(),
+              backups: data.playbackBackups(
+                selected: _firstVideo,
+                audioId: currentAudioQa?.code,
+                videoUrl: videoUrl!,
+                audioUrl: audioUrl,
+              ),
               mediaHttpProfile: data.mediaHttpProfile,
               isRoaming: data.preserveStreamUrls,
             ),
@@ -1994,6 +1969,8 @@ class VideoDetailController extends GetxController
     companion.close();
     cancelBlockListener();
     _dmTrendTaskId++;
+    // The assistant unsubscribes from cid in its onClose.
+    Get.delete<AiChatController>(tag: heroTag);
     cid.close();
     if (isFileSource) {
       cacheLocalProgress();
@@ -2008,7 +1985,6 @@ class VideoDetailController extends GetxController
     subtitles.clear();
     vttSubtitles.clear();
     danmakuMaskController.dispose();
-    Get.delete<AiChatController>(tag: heroTag);
     super.onClose();
   }
 

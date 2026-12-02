@@ -78,6 +78,46 @@ class PlayUrlModel {
     return const [];
   }
 
+  List<({String video, String? audio})> playbackBackups({
+    required VideoItem? selected,
+    required int? audioId,
+    required String videoUrl,
+    required String? audioUrl,
+  }) {
+    final tracks = dash;
+    if (tracks == null) {
+      // A multi-part EDL must be reopened as a whole, never as one segment.
+      final segment = durl?.singleOrNull;
+      if (segment == null) return const [];
+      return [
+        for (final url in segment.playUrls.toSet())
+          if (url.isNotEmpty && url != videoUrl) (video: url, audio: audioUrl),
+      ];
+    }
+    if (selected == null || tracks.video?.contains(selected) != true) {
+      return const [];
+    }
+    final audio = tracks.audio?.where((item) => item.id == audioId).firstOrNull;
+    final audioUrls = audioUrl == null || audioUrl.isEmpty
+        ? const <String>[]
+        : audio?.playUrls.where((url) => url.isNotEmpty).toList() ??
+              const <String>[];
+    final backups = <({String video, String? audio})>{};
+    for (final video in selected.playUrls.where((url) => url.isNotEmpty)) {
+      final host = Uri.tryParse(video)?.host;
+      final sameHost = audioUrls.where((url) => Uri.tryParse(url)?.host == host);
+      backups.add((
+        video: video,
+        audio: sameHost.firstOrNull ?? audioUrls.firstOrNull ?? audioUrl,
+      ));
+    }
+    for (final audio in audioUrls) {
+      backups.add((video: videoUrl, audio: audio));
+    }
+    backups.remove((video: videoUrl, audio: audioUrl));
+    return backups.toList();
+  }
+
   int missingQualityForPlayback(int preferredQuality) {
     final videos = dash?.video;
     if (videos == null || videos.isEmpty) return -1;
