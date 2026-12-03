@@ -1,3 +1,4 @@
+import 'package:PiliPlus/pages/setting/pages/feedback.dart';
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/services/playback_diagnostics.dart';
 import 'package:PiliPlus/utils/utils.dart';
@@ -14,6 +15,11 @@ class PlaybackDiagnosticsPage extends StatelessWidget {
         appBar: AppBar(
           title: const Text('播放诊断日志'),
           actions: [
+            IconButton(
+              tooltip: '问题反馈',
+              icon: const Icon(Icons.feedback_outlined),
+              onPressed: () => FeedbackPage.open(context),
+            ),
             IconButton(
               tooltip: '复制日志',
               icon: const Icon(Icons.copy_outlined),

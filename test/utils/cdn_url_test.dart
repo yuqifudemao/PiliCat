@@ -1,3 +1,4 @@
+import 'package:PiliPlus/services/feedback_report.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/pages/setting/widgets/cdn_select_dialog.dart';
@@ -6,6 +7,21 @@ import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('feedback keeps only known events and package locations', () {
+    expect(FeedbackReport.event('打开媒体 · https://private.test/?token=secret'), '打开媒体');
+    expect(FeedbackReport.event('缓冲结束 · 1234 ms'), '缓冲结束 1234 ms');
+    expect(FeedbackReport.event('进入搜索?key=secret'), isNull);
+    expect(FeedbackReport.event('secret'), isNull);
+    final body = FeedbackReport.exception(
+      'SocketException: secret',
+      '#0 x (package:PiliPlus/pages/video/controller.dart:2011) secret',
+    );
+    expect(body, 'SocketException\nPiliPlus/pages/video/controller.dart:2011');
+    final uri = FeedbackReport.draft('播放卡顿', body);
+    expect(uri.path, '/yuqifudemao/PiliCat-Feedback/issues/new');
+    expect(uri.queryParameters['body'], body);
+  });
+
   const cosov =
       'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/01/video.m4s'
       '?os=cosovbv&upsig=cosov-signature';

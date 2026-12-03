@@ -1,3 +1,4 @@
+import 'package:PiliPlus/pages/setting/pages/feedback.dart';
 import 'dart:async' show Timer;
 import 'dart:convert' show jsonDecode;
 
@@ -8,7 +9,6 @@ import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
 import 'package:PiliPlus/common/widgets/selection_text.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
-import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -145,8 +145,7 @@ class _LogsPageState extends State<LogsPage> {
                 child: const Text('复制日志'),
               ),
               PopupMenuItem(
-                onTap: () =>
-                    PageUtils.launchURL('${Constants.sourceCodeUrl}/issues'),
+                onTap: () => FeedbackPage.open(context),
                 child: const Text('错误反馈'),
               ),
               PopupMenuItem(

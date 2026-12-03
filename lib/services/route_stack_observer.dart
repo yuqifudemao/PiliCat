@@ -1,3 +1,6 @@
+import 'package:PiliPlus/services/feedback_report.dart';
+import 'package:PiliPlus/services/playback_diagnostics.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/widgets.dart';
 
 /// 根 Navigator 的路由栈镜像。Flutter 不公开 NavigatorState 的历史列表，
@@ -5,14 +8,27 @@ import 'package:flutter/widgets.dart';
 class RouteStackObserver extends NavigatorObserver {
   final List<Route<dynamic>> _stack = [];
 
+  void _record(Route<dynamic> route, String action) {
+    final name = route.settings.name?.split('?').first;
+    final page = FeedbackReport.pages[name];
+    if (page == null) return;
+    try {
+      if (Pref.enableLog) PlaybackDiagnostics.record('$action$page');
+    } catch (_) {
+      // Navigation must work before local storage is ready.
+    }
+  }
+
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _stack.add(route);
+    _record(route, '进入');
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _stack.remove(route);
+    _record(route, '退出');
   }
 
   @override
