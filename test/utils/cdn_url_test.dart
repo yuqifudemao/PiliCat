@@ -1,3 +1,4 @@
+import 'package:PiliPlus/utils/backup_selector.dart';
 import 'package:PiliPlus/services/feedback_report.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
@@ -20,6 +21,52 @@ void main() {
     final uri = FeedbackReport.draft('播放卡顿', body);
     expect(uri.path, '/yuqifudemao/PiliCat-Feedback/issues/new');
     expect(uri.queryParameters['body'], body);
+  });
+
+  test('feedback retains classified errors, buffer and rate but rejects arbitrary data', () {
+    for (final line in [
+      '播放器错误 · HTTP 403', '播放器错误 · TLS 握手中断 (-0x7280)',
+      '播放器错误 · 连接超时', '播放器错误 · 解码器打开失败',
+      '节点 腾讯 · 缓存 1200ms · 下载 42 KiB/s',
+      '节点 其他 · 缓存 0ms · 下载 未知 KiB/s',
+    ]) {
+      expect(FeedbackReport.event(line), line);
+    }
+    expect(FeedbackReport.event('播放器错误 · HTTP 403?secret'), '播放器错误');
+    expect(FeedbackReport.event('节点 secret · 缓存 0ms · 下载 12 KiB/s'), isNull);
+    expect(PlaybackStallWatch.interval, const Duration(seconds: 4));
+  });
+
+  testWidgets('backup probes race pairs, share audio, and cancel on source change', (tester) async {
+    final selector = BackupSelector();
+    addTearDown(selector.cancel);
+    const a = (video: 'https://a.test/v', audio: 'https://audio.test/a');
+    const b = (video: 'https://b.test/v', audio: 'https://audio.test/a');
+    final calls = <String>[];
+    void start() {
+      selector.reset([a, b]);
+      selector.schedule(const {}, audioOnly: false, probe: (_, url, _) async {
+        calls.add(url);
+        await Future<void>.delayed(Duration(milliseconds: url == a.video ? 500 : 10));
+        return true;
+      });
+    }
+    start();
+    await tester.pump(const Duration(milliseconds: 960));
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(calls, hasLength(3));
+    final now = DateTime(2026);
+    expect(selector.next(now), b);
+    expect(selector.next(now), a);
+    start();
+    selector.cancel();
+    await tester.pump(const Duration(seconds: 2));
+    expect(calls, hasLength(3));
+    expect(selector.latency(a), isNull);
+    selector.penalize(a.video, now);
+    expect(selector.next(now), b);
+    selector.reset([a, b]);
+    expect(selector.next(now.add(const Duration(minutes: 6))), a);
   });
 
   const cosov =

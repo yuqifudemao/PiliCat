@@ -87,7 +87,7 @@ import 'package:PiliPlus/services/companion_session.dart';
 import 'package:PiliPlus/services/companion_track.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
-import 'package:dio/dio.dart' show Options;
+import 'package:dio/dio.dart' show CancelToken, Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState;
 import 'package:flutter/foundation.dart' show kDebugMode, compute;
@@ -1153,8 +1153,11 @@ class VideoDetailController extends GetxController
     queryVideoUrl(fromReset: true);
   }
 
+  final _pageRequests = CancelToken();
+
   Future<LoadingState<PlayUrlModel>> _getVideoUrl(int quality) {
     return VideoHttp.videoUrl(
+      cancelToken: _pageRequests,
       cid: cid.value,
       bvid: bvid,
       qn: quality,
@@ -1265,6 +1268,8 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
+    if (_pageRequests.isCancelled || isClosed) return;
+    final initialCid = cid.value;
     final streamTimer = Stopwatch()..start();
     PlaybackDiagnostics.record('请求播放地址 · ${videoType.name}');
     final LoadingState<PlayUrlModel> result;
@@ -1276,6 +1281,7 @@ class VideoDetailController extends GetxController
       );
       rethrow;
     }
+    if (_pageRequests.isCancelled || isClosed || initialCid != cid.value) return;
     PlaybackDiagnostics.record(
       '播放地址${result.isSuccess ? '已获取' : '获取失败'} · '
       '${streamTimer.elapsedMilliseconds} ms',
@@ -1958,6 +1964,7 @@ class VideoDetailController extends GetxController
       // 正在进入小窗，保留资源
       return;
     }
+    _pageRequests.cancel();
     // 页面 pop 后 GetX 才延迟触发 onClose，此时播放器单例可能已被下层视频页
     // 重新接管（didPopNext -> playerInit 恢复播放）；仅当单例仍持有本页内容时
     // 才暂停，否则会与下层页面的恢复播放竞速

@@ -5,7 +5,7 @@ typedef PlaybackProgress = ({Duration position, Duration buffered, int seekRevis
 /// Watch one uninterrupted buffering period. A slow stream that is still
 /// filling its buffer gets another interval before a backup is considered.
 class PlaybackStallWatch {
-  static const interval = Duration(seconds: 12);
+  static const interval = Duration(seconds: 4);
   Timer? _timer;
 
   void start(

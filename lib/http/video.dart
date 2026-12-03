@@ -267,6 +267,7 @@ abstract final class VideoHttp {
     String? language,
     bool voiceBalance = false,
     bool fallback = false,
+    CancelToken? cancelToken,
   }) async {
     Future<LoadingState<PlayUrlModel>> playbackError(
       int? code,
@@ -327,6 +328,7 @@ abstract final class VideoHttp {
       final res = await Request().get(
         fallback ? videoType.fallbackApi : videoType.api,
         queryParameters: params,
+        cancelToken: cancelToken,
       );
 
       if (res.data['code'] == 0) {
@@ -363,6 +365,7 @@ abstract final class VideoHttp {
                 language: language,
                 voiceBalance: voiceBalance,
                 fallback: true,
+                cancelToken: cancelToken,
               );
             } else {
               final reason = result['not_playable_reason'];
@@ -399,6 +402,7 @@ abstract final class VideoHttp {
           language: language,
           voiceBalance: voiceBalance,
           fallback: fallback,
+          cancelToken: cancelToken,
         );
       }
       return await playbackError(res.data['code'], res.data['message']);

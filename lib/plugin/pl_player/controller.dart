@@ -51,6 +51,7 @@ import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/backup_selector.dart';
 import 'package:PiliPlus/utils/playback_stall_watch.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -196,6 +197,39 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   String? _lastDiagnosticError;
   NetworkSource? _switchingBackupSource;
   final _stallWatch = PlaybackStallWatch();
+  final _backups = BackupSelector();
+  Timer? _retryTimer;
+
+  void _cancelRecovery() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _stallWatch.stop();
+    _backups.cancel();
+  }
+
+  void _recordBuffer(NativePlayer player) {
+    if (isLive || dataSource is! NetworkSource || player.disposed) return;
+    final state = player.state;
+    final ahead = (state.buffer - state.position).inMilliseconds.clamp(0, 86400000);
+    int? rate;
+    try {
+      final bytes = double.tryParse(player.getProperty('cache-speed'));
+      if (bytes != null && bytes.isFinite && bytes >= 0) rate = (bytes / 1024).round();
+    } catch (_) {
+      // Some playback engines do not expose cache-speed.
+    }
+    final host = Uri.tryParse(_currentVideoStreamUrl ?? '')?.host ?? '';
+    final node = switch (host) {
+      _ when host.contains('mcdn.') => 'MCDN',
+      _ when host.contains('akamai') || host.contains('mirrorakam') => 'Akamai',
+      _ when host.contains('mirrorcos') => '腾讯',
+      _ when host.contains('mirrorali') => '阿里',
+      _ when host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') => 'B站',
+      _ => '其他',
+    };
+    PlaybackDiagnostics.record('节点 $node · 缓存 ${ahead}ms · 下载 ${rate ?? "未知"} KiB/s');
+  }
+
   bool _networkPlayRequested = false;
 
   Timer? _timer;
@@ -1077,7 +1111,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
-      _stallWatch.stop();
+      _cancelRecovery();
+      _backups.reset(dataSource is NetworkSource ? dataSource.backups : const []);
       _currentVideoStreamUrl = dataSource.videoSource;
       _startupTimer = null;
       _bufferingTimer = null;
@@ -1400,6 +1435,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _backupSourceIndex >= source.backups.length) {
       return;
     }
+    if (_networkPlayRequested && player.state.buffering &&
+        !identical(_switchingBackupSource, source)) {
+      _backups.schedule(source.mediaHttpProfile.headers, audioOnly: onlyPlayAudio.value);
+    }
     final attempt = _backupSourceIndex;
     _stallWatch.start(() {
       final state = player.state;
@@ -1427,7 +1466,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     NetworkSource failedSource, {
     Duration? resumePosition,
   }) async {
-    if (!identical(dataSource, failedSource) ||
+    if (!_networkPlayRequested || isSeeking.value ||
+        !identical(dataSource, failedSource) ||
         identical(_switchingBackupSource, failedSource)) {
       return;
     }
@@ -1441,7 +1481,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       SmartDialog.showToast('备用播放地址均无法连接');
       return;
     }
-    final source = failedSource.backups[_backupSourceIndex++];
+    final now = DateTime.now();
+    _backups.penalize(_currentVideoStreamUrl, now);
+    final source = _backups.next(now);
+    _backupSourceIndex++;
+    final sample = _backups.latency(source);
+    if (sample != null) {
+      PlaybackDiagnostics.record(sample < 0 ? '备用探测失败' : '备用首包 · $sample ms');
+    }
     _lastDiagnosticError = null;
     _startupTimer?.start();
     PlaybackDiagnostics.record(
@@ -1456,8 +1503,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ? audio
         : 'edl://!no_chapters;%${video.length}%$video;'
             '!new_stream;!no_chapters;%${audio.length}%$audio';
-    _stallWatch.stop();
+    _cancelRecovery();
     _switchingBackupSource = failedSource;
+    final revision = seekRevision;
+    var failed = false;
+    _currentVideoStreamUrl = video;
     try {
       final position = resumePosition ?? player.state.position;
       final nextMedia = Media(
@@ -1469,17 +1519,23 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       );
       _lastBackupMedia = nextMedia;
       await player.open(nextMedia, play: _networkPlayRequested);
-      if (identical(dataSource, failedSource)) _currentVideoStreamUrl = video;
     } catch (_) {
       if (identical(dataSource, failedSource)) {
         PlaybackDiagnostics.record('备用 CDN 打开失败');
-        SmartDialog.showToast('备用播放地址打开失败');
+        failed = true;
       }
     } finally {
       if (identical(_switchingBackupSource, failedSource)) {
         _switchingBackupSource = null;
       }
-      if (identical(dataSource, failedSource)) _watchNetworkBuffering(player);
+      if (identical(dataSource, failedSource) && identical(_videoPlayerController, player) &&
+          !player.disposed && _networkPlayRequested && revision == seekRevision) {
+        if (failed) {
+          unawaited(_retryNetworkSource(failedSource, resumePosition: _lastBackupMedia?.start));
+        } else {
+          _watchNetworkBuffering(player);
+        }
+      }
     }
   }
 
@@ -1632,6 +1688,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _watchNetworkBuffering(player);
         } else {
           _stallWatch.stop();
+          _backups.cancel();
         }
         if (!isLive && dataSource is NetworkSource) {
           final timer = _bufferingTimer;
@@ -1641,6 +1698,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           } else if (!buffering && timer != null) {
             _bufferingTimer = null;
             PlaybackDiagnostics.record('缓冲结束 · ${timer.elapsedMilliseconds} ms');
+            if (timer.elapsedMilliseconds >= 500) _recordBuffer(player);
           }
         }
         isBuffering.value = buffering;
@@ -1683,6 +1741,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           final category = switch (event) {
             _ when httpStatus != null => 'HTTP $httpStatus',
             _ when tlsHandshakeEnded => 'TLS 握手中断 (-0x7280)',
+            _ when event.toLowerCase().contains('timed out') ||
+                event.toLowerCase().contains('timeout') => '连接超时',
+            _ when event.toLowerCase().contains('failed to resolve') => 'DNS 解析失败',
             _ when event.startsWith('tls:') => 'TLS 错误',
             _ when event.startsWith('tcp:') => 'TCP 读取失败',
             _ when event.startsWith('Could not open codec') => '解码器打开失败',
@@ -1693,22 +1754,33 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (_lastDiagnosticError != category) {
             _lastDiagnosticError = category;
             PlaybackDiagnostics.record('播放器错误 · $category');
+            _recordBuffer(player);
           }
         }
         final tcpReadFailed = event.startsWith('tcp: ffurl_read returned ');
-        if ((hasBackups && tlsHandshakeEnded) ||
+        final transportFailure = tlsHandshakeEnded ||
+            event.startsWith('tls:') ||
+            MediaUrlDiagnostics.httpStatus(event) != null ||
+            event.toLowerCase().contains('timed out') ||
+            event.toLowerCase().contains('timeout') ||
+            event.toLowerCase().contains('failed to resolve');
+        if ((hasBackups && transportFailure) ||
             event.startsWith("Failed to open https://") ||
             event.startsWith("Can not open external file https://") ||
             tcpReadFailed) {
           if (failedSource is NetworkSource && hasBackups) {
+            if (_retryTimer?.isActive == true || !_networkPlayRequested ||
+                identical(_switchingBackupSource, failedSource)) return;
             final failedAttempt = _backupSourceIndex;
             final failedPosition = position.value;
             final failedSeek = seekRevision;
-            final midstreamReadFailure = tcpReadFailed &&
+            final midstreamReadFailure = (tcpReadFailed || transportFailure) &&
                 _startupTimer == null &&
                 player.state.playing;
-            Timer(Duration(seconds: midstreamReadFailure ? 3 : 1), () {
+            _retryTimer = Timer(Duration(milliseconds: midstreamReadFailure ? 2200 : 800), () {
               if (!identical(dataSource, failedSource) ||
+                  !_networkPlayRequested ||
+                  !identical(player, _videoPlayerController) ||
                   _backupSourceIndex != failedAttempt ||
                   seekRevision != failedSeek ||
                   isSeeking.value ||
@@ -1728,7 +1800,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               } else if ((_startupTimer != null || buffered.value == 0) &&
                   position.value == failedPosition &&
                   (isBuffering.value ||
-                      (tlsHandshakeEnded && player.current.isEmpty))) {
+                      (transportFailure && player.current.isEmpty))) {
                 _retryNetworkSource(failedSource);
               }
             });
@@ -1737,14 +1809,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           EasyThrottle.throttle(
             'controllerStream.error.listen',
             const Duration(milliseconds: 10000),
-            () => Timer(const Duration(milliseconds: 3000), () {
+            () => _retryTimer = Timer(const Duration(milliseconds: 3000), () {
               // if (kDebugMode) {
               //   debugPrint("isBuffering.value: ${isBuffering.value}");
               // }
               // if (kDebugMode) {
               //   debugPrint("_buffered.value: ${_buffered.value}");
               // }
-              if (identical(dataSource, failedSource) &&
+              if (_networkPlayRequested && !player.disposed &&
+                  identical(player, _videoPlayerController) &&
+                  identical(dataSource, failedSource) &&
                   isBuffering.value && buffered.value == 0) {
                 final customHost = VideoUtils.customCDNUrl;
                 SmartDialog.showToast(
@@ -1780,7 +1854,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 移除事件监听
   void _removeListeners() {
-    _stallWatch.stop();
+    _cancelRecovery();
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
@@ -1790,6 +1864,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> seekTo(Duration position) async {
     if (_playerCount == 0) return;
 
+    _retryTimer?.cancel();
+    _retryTimer = null;
     seekRevision++;
     _heartDuration = position.inSeconds;
 
@@ -1880,7 +1956,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     _networkPlayRequested = false;
-    _stallWatch.stop();
+    _cancelRecovery();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 
