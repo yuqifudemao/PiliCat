@@ -197,22 +197,32 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   String? _lastDiagnosticError;
   NetworkSource? _switchingBackupSource;
   final _stallWatch = PlaybackStallWatch();
+  final _seekWatch = PlaybackSeekWatch();
   final _backups = BackupSelector();
   Timer? _retryTimer;
 
-  void _cancelRecovery() {
+  void _cancelRecovery({bool reopening = false}) {
     _retryTimer?.cancel();
     _retryTimer = null;
     _stallWatch.stop();
+    if (reopening) {
+      _seekWatch.reopening();
+    } else {
+      _seekWatch.stop();
+    }
     _backups.cancel();
   }
 
   void _recordBuffer(NativePlayer player) {
     if (isLive || dataSource is! NetworkSource || player.disposed) return;
-    final state = player.state;
-    final ahead = (state.buffer - state.position).inMilliseconds.clamp(0, 86400000);
+    // Cache end and time-pos can belong to different ranges during a seek.
+    int? ahead;
     int? rate;
     try {
+      final seconds = double.tryParse(player.getProperty('demuxer-cache-duration'));
+      if (seconds != null && seconds.isFinite && seconds >= 0 && seconds <= 86400) {
+        ahead = (seconds * 1000).round();
+      }
       final bytes = double.tryParse(player.getProperty('cache-speed'));
       if (bytes != null && bytes.isFinite && bytes >= 0) rate = (bytes / 1024).round();
     } catch (_) {
@@ -227,7 +237,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _ when host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') => 'B站',
       _ => '其他',
     };
-    PlaybackDiagnostics.record('节点 $node · 缓存 ${ahead}ms · 下载 ${rate ?? "未知"} KiB/s');
+    PlaybackDiagnostics.record('节点 $node · 缓存 ${ahead ?? "未知"}ms · 下载 ${rate ?? "未知"} KiB/s');
   }
 
   bool _networkPlayRequested = false;
@@ -1439,6 +1449,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         !identical(_switchingBackupSource, source)) {
       _backups.schedule(source.mediaHttpProfile.headers, audioOnly: onlyPlayAudio.value);
     }
+    if (_seekWatch.waiting) return;
     final attempt = _backupSourceIndex;
     _stallWatch.start(() {
       final state = player.state;
@@ -1481,6 +1492,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       SmartDialog.showToast('备用播放地址均无法连接');
       return;
     }
+    final seekTarget = _seekWatch.target;
     final now = DateTime.now();
     _backups.penalize(_currentVideoStreamUrl, now);
     final source = _backups.next(now);
@@ -1503,18 +1515,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ? audio
         : 'edl://!no_chapters;%${video.length}%$video;'
             '!new_stream;!no_chapters;%${audio.length}%$audio';
-    _cancelRecovery();
+    _cancelRecovery(reopening: true);
     _switchingBackupSource = failedSource;
     final revision = seekRevision;
     var failed = false;
     _currentVideoStreamUrl = video;
     try {
-      final position = resumePosition ?? player.state.position;
+      final position = player.state.position;
       final nextMedia = Media(
         url,
-        start: position == Duration.zero && (player.current.isEmpty || _startupTimer != null)
-            ? media.start
-            : position,
+        start: seekTarget ?? resumePosition ??
+            (position == Duration.zero && (player.current.isEmpty || _startupTimer != null)
+                ? media.start
+                : position),
         extras: media.extras,
       );
       _lastBackupMedia = nextMedia;
@@ -1636,6 +1649,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
+          _seekWatch.stop();
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1649,6 +1663,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
+        if (_seekWatch.target != null && player.state.playing && !isSeeking.value) {
+          final elapsed = _seekWatch.observe(position);
+          if (elapsed != null) {
+            PlaybackDiagnostics.record('跳转后进度恢复 · ${elapsed.inMilliseconds} ms');
+            if (player.state.buffering) _watchNetworkBuffering(player);
+          }
+        }
         final timer = _startupTimer;
         if (timer != null &&
             timer.isRunning &&
@@ -1692,7 +1713,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
         if (!isLive && dataSource is NetworkSource) {
           final timer = _bufferingTimer;
-          if (buffering && timer == null) {
+          if (buffering && timer == null && _networkPlayRequested && !isSeeking.value) {
             _bufferingTimer = Stopwatch()..start();
             PlaybackDiagnostics.record('开始缓冲');
           } else if (!buffering && timer != null) {
@@ -1806,6 +1827,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             });
             return;
           }
+          if (_seekWatch.waiting) return;
           EasyThrottle.throttle(
             'controllerStream.error.listen',
             const Duration(milliseconds: 10000),
@@ -1860,18 +1882,70 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions = null;
   }
 
+  Future<void> _recoverSeek(
+    Player player,
+    NetworkSource source,
+    int revision,
+    Duration target,
+  ) async {
+    if (_playerCount == 0 || player.disposed ||
+        !identical(player, _videoPlayerController) || !identical(source, dataSource) ||
+        revision != seekRevision || !_networkPlayRequested || isSeeking.value ||
+        player.state.completed || identical(_switchingBackupSource, source)) {
+      if (revision == seekRevision) _seekWatch.stop();
+      return;
+    }
+    if (player is NativePlayer) _recordBuffer(player);
+    if (_backupSourceIndex < source.backups.length) {
+      PlaybackDiagnostics.record('跳转超时 · 切换备用线路');
+      await _retryNetworkSource(source, resumePosition: target);
+      return;
+    }
+    // One bounded reopen for a single-source stream. Preserve the exact
+    // requested timestamp even if the player still reports its old position.
+    if (player.current.isEmpty) {
+      _seekWatch.stop();
+      PlaybackDiagnostics.record('跳转超时 · 无可重载媒体');
+      return;
+    }
+    final media = player.current.last.copyWith(start: target);
+    PlaybackDiagnostics.record('跳转超时 · 原线路重载');
+    _cancelRecovery(reopening: true);
+    try {
+      await player.open(media, play: true);
+    } catch (_) {
+      if (identical(source, dataSource) && revision == seekRevision) {
+        PlaybackDiagnostics.record('跳转重载失败');
+      }
+    }
+  }
+
   /// 跳转至指定位置
   Future<void> seekTo(Duration position) async {
-    if (_playerCount == 0) return;
+    final player = _videoPlayerController;
+    if (_playerCount == 0 || player == null || player.disposed) return;
 
-    _retryTimer?.cancel();
-    _retryTimer = null;
-    seekRevision++;
+    _cancelRecovery();
+    final revision = ++seekRevision;
+    final source = dataSource;
     _heartDuration = position.inSeconds;
+    _bufferingTimer = null;
+    if (!isLive && source is NetworkSource && _videoType == VideoType.ugc &&
+        _networkPlayRequested &&
+        (player.state.duration == Duration.zero || position < player.state.duration)) {
+      final remaining = max(0, source.backups.length - _backupSourceIndex);
+      PlaybackDiagnostics.record('跳转开始 · 剩余备用 $remaining 条');
+      _seekWatch.start(position, (target) {
+        unawaited(_recoverSeek(player, source, revision, target));
+      });
+    }
 
     danmakuController?.clear();
     try {
-      await _videoPlayerController?.seek(position);
+      await player.seek(position);
+      if (revision != seekRevision || !identical(source, dataSource) ||
+          !identical(player, _videoPlayerController) || player.disposed) return;
+      if (player.state.buffering) _watchNetworkBuffering(player);
       _updateIOSPip(position);
     } catch (e) {
       if (kDebugMode) debugPrint('seek failed: $e');
@@ -1956,6 +2030,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     _networkPlayRequested = false;
+    _bufferingTimer = null;
     _cancelRecovery();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
@@ -1980,6 +2055,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void onSeekStart(int seekFrom) {
+    _cancelRecovery();
+    _bufferingTimer = null;
     seekPosition.value = seekFrom;
     isSeeking.value = true;
   }

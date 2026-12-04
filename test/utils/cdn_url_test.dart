@@ -8,6 +8,64 @@ import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('seek timeout uses the last requested offset, even with stale progress',
+      (tester) async {
+    final watch = PlaybackSeekWatch();
+    addTearDown(watch.stop);
+    final attempts = <Duration>[];
+    const old = Duration(seconds: 200);
+    const target = Duration(milliseconds: 37230);
+    watch.start(old, attempts.add);
+    await tester.pump(const Duration(seconds: 3));
+    watch.start(target, attempts.add);
+    watch.observe(old);
+    watch.observe(old + const Duration(seconds: 1));
+    watch.observe(target);
+    await tester.pump(const Duration(milliseconds: 4999));
+    expect(attempts, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(attempts, [target]);
+    watch.reopening();
+    await tester.pump(PlaybackSeekWatch.timeout);
+    expect(attempts, [target]);
+    expect(watch.observe(target), isNull);
+    expect(watch.observe(target + const Duration(milliseconds: 200)), isNotNull);
+    expect(watch.target, isNull);
+  });
+
+  testWidgets('seek progress, cancellation and an early retry disarm the timeout',
+      (tester) async {
+    final watch = PlaybackSeekWatch();
+    addTearDown(watch.stop);
+    final attempts = <Duration>[];
+    watch.start(Duration.zero, attempts.add);
+    watch.observe(Duration.zero);
+    watch.observe(const Duration(milliseconds: 150));
+    await tester.pump(PlaybackSeekWatch.timeout);
+    watch.start(Duration.zero, attempts.add);
+    watch.stop();
+    await tester.pump(PlaybackSeekWatch.timeout);
+    watch.start(Duration.zero, attempts.add);
+    watch.reopening();
+    await tester.pump(PlaybackSeekWatch.timeout);
+    expect(watch.waiting, isFalse);
+    expect(watch.target, Duration.zero);
+    await tester.pump(const Duration(seconds: 11));
+    expect(watch.target, isNull);
+    expect(attempts, isEmpty);
+  });
+
+  test('feedback accepts bounded seek outcomes but omits media parameters', () {
+    for (final line in [
+      '跳转开始 · 剩余备用 2 条', '跳转超时 · 切换备用线路', '跳转超时 · 原线路重载',
+      '节点 腾讯 · 缓存 未知ms · 下载 100 KiB/s',
+    ]) {
+      expect(FeedbackReport.event(line), line);
+      expect(FeedbackReport.event('$line?token=secret'), isNull);
+    }
+    expect(FeedbackReport.event('跳转后进度恢复 · 5870 ms'), '跳转后进度恢复 5870 ms');
+  });
+
   test('feedback keeps only known events and package locations', () {
     expect(FeedbackReport.event('打开媒体 · https://private.test/?token=secret'), '打开媒体');
     expect(FeedbackReport.event('缓冲结束 · 1234 ms'), '缓冲结束 1234 ms');
