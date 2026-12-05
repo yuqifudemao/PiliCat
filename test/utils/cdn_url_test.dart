@@ -1,3 +1,8 @@
+import 'dart:io';
+
+import 'package:PiliPlus/http/media_http_profile.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/utils/playback_relay.dart';
 import 'package:PiliPlus/utils/backup_selector.dart';
 import 'package:PiliPlus/services/feedback_report.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
@@ -7,7 +12,97 @@ import 'package:PiliPlus/utils/playback_stall_watch.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+// Use real local sockets even when Flutter's test binding mocks HttpClient.
+class _LocalIO extends HttpOverrides {}
+
+class _TrackClient implements HttpClient {
+  _TrackClient(this.port);
+
+  final int port;
+  final client = _LocalIO().createHttpClient(null);
+  final hosts = <String>[];
+  bool closed = false;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    hosts.add(url.host);
+    if (url.host == 'bad.bilivideo.com') throw HandshakeException('test');
+    return client.openUrl(method, Uri.http('127.0.0.1:$port', url.path));
+  }
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+    client.close(force: force);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.isSetter) return null;
+    return super.noSuchMethod(invocation);
+  }
+}
+
 void main() {
+  test('relay rejects untrusted endpoints and keeps exact signed HTTPS tracks', () {
+    const valid = 'https://good.bilivideo.com/a?signature=secret';
+    expect(PlaybackRelay.candidates([
+      'http://good.bilivideo.com/a', 'https://bilivideo.com.example.org/a',
+      'https://127.0.0.1/a', 'https://user@good.bilivideo.com/a',
+      'https://good.bilivideo.com:8080/a', valid, valid,
+    ]), [Uri.parse(valid)]);
+    expect(FeedbackReport.event('兼容读取 · 音频 · TLS 失败'), '兼容读取 · 音频 · TLS 失败');
+    expect(FeedbackReport.event('兼容读取 · 视频 · HTTP 206?token=secret'), isNull);
+  });
+
+  test('local playback retries TLS per track, forwards seeks and closes sockets', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async { await server.close(force: true); });
+    final ranges = <String?>[];
+    server.listen((request) async {
+      ranges.add(request.headers.value('range'));
+      request.response
+        ..statusCode = 206
+        ..headers.set('content-range', 'bytes 3-5/10')
+        ..contentLength = 3
+        ..add([3, 4, 5]);
+      await request.response.close();
+    });
+    final upstream = _TrackClient(server.port);
+    final logs = <String>[];
+    final relay = PlaybackRelay(NetworkSource(
+      videoSource: 'https://bad.bilivideo.com/media?token=secret',
+      audioSource: 'https://sound.bilivideo.com/audio',
+      backups: const [(video: 'https://good.bilivideo.com/media', audio: null)],
+      mediaHttpProfile: MediaHttpProfile.android,
+    ), logs.add, client: upstream);
+    addTearDown(relay.close);
+    final edl = await relay.open(audioOnly: false);
+    final paths = RegExp(r'http://127[.]0[.]0[.]1:[0-9]+/[A-Za-z0-9_-]+/[va]')
+        .allMatches(edl).map((m) => Uri.parse(m[0]!)).toList();
+    expect(paths, hasLength(2));
+    final client = _LocalIO().createHttpClient(null);
+    addTearDown(() => client.close(force: true));
+    final invalid = await (await client.getUrl(paths.first.replace(path: '/other'))).close();
+    expect(invalid.statusCode, 404);
+    await invalid.drain<void>();
+    for (final uri in [paths.first, paths.last, paths.first]) {
+      final request = await client.getUrl(uri);
+      request.headers.set('range', 'bytes=3-5');
+      final response = await request.close();
+      expect(response.statusCode, 206);
+      expect(response.headers.value('content-range'), 'bytes 3-5/10');
+      expect(await response.expand((b) => b).toList(), [3, 4, 5]);
+    }
+    expect(ranges, List.filled(3, 'bytes=3-5'));
+    expect(upstream.hosts, ['bad.bilivideo.com', 'good.bilivideo.com',
+      'sound.bilivideo.com', 'good.bilivideo.com']);
+    expect(logs.join(), isNot(contains('secret')));
+    expect(logs, contains('兼容读取 · 音频 · HTTP 206'));
+    relay.close();
+    expect(upstream.closed, isTrue);
+  });
+
   testWidgets('seek timeout uses the last requested offset, even with stale progress',
       (tester) async {
     final watch = PlaybackSeekWatch();

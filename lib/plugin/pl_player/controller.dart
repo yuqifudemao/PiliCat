@@ -53,6 +53,7 @@ import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/backup_selector.dart';
 import 'package:PiliPlus/utils/playback_stall_watch.dart';
+import 'package:PiliPlus/utils/playback_relay.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -199,6 +200,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final _stallWatch = PlaybackStallWatch();
   final _seekWatch = PlaybackSeekWatch();
   final _backups = BackupSelector();
+  PlaybackRelay? _relay;
+  bool _sawTlsFailure = false;
+  bool _relayAttempted = false;
+  Timer? _relayDeadline;
+
+  void _closeRelay() {
+    _relayDeadline?.cancel();
+    _relayDeadline = null;
+    _relay?.close();
+    _relay = null;
+    _sawTlsFailure = false;
+    _relayAttempted = false;
+  }
+
   Timer? _retryTimer;
 
   void _cancelRecovery({bool reopening = false}) {
@@ -229,7 +244,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       // Some playback engines do not expose cache-speed.
     }
     final host = Uri.tryParse(_currentVideoStreamUrl ?? '')?.host ?? '';
-    final node = switch (host) {
+    final node = _relay != null ? '兼容' : switch (host) {
       _ when host.contains('mcdn.') => 'MCDN',
       _ when host.contains('akamai') || host.contains('mirrorakam') => 'Akamai',
       _ when host.contains('mirrorcos') => '腾讯',
@@ -1120,6 +1135,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _videoType = videoType ?? VideoType.ugc;
       this.width = width;
       this.height = height;
+      _closeRelay();
       this.dataSource = dataSource;
       _cancelRecovery();
       _backups.reset(dataSource is NetworkSource ? dataSource.backups : const []);
@@ -1384,7 +1400,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       start: seekTo,
       extras: extras.isEmpty ? null : extras,
     );
-    if (dataSource is NetworkSource && dataSource.backups.isNotEmpty) {
+    if (dataSource is NetworkSource && !isLive) {
       _lastBackupMedia = media;
     }
     final openTimer = dataSource is NetworkSource && !isLive
@@ -1442,7 +1458,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isLive ||
         _videoType != VideoType.ugc ||
         source is! NetworkSource ||
-        _backupSourceIndex >= source.backups.length) {
+        (_backupSourceIndex >= source.backups.length &&
+            (!_sawTlsFailure || _relayAttempted))) {
       return;
     }
     if (_networkPlayRequested && player.state.buffering &&
@@ -1473,6 +1490,61 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     });
   }
 
+  Future<void> _openTlsFallback(
+    NetworkSource source,
+    Player player,
+    Media media,
+    Duration? requested,
+  ) async {
+    final revision = seekRevision;
+    final position = player.state.position;
+    final start = _seekWatch.target ?? requested ??
+        (position == Duration.zero && _startupTimer != null ? media.start : position);
+    _relayAttempted = true;
+    _switchingBackupSource = source;
+    _cancelRecovery(reopening: true);
+    final relay = PlaybackRelay(source, PlaybackDiagnostics.record);
+    _relay = relay;
+    bool current() => identical(_relay, relay) && identical(dataSource, source) &&
+        identical(player, _videoPlayerController) && !player.disposed && _playerCount > 0;
+    var opened = false;
+    try {
+      final url = await relay.open(audioOnly: onlyPlayAudio.value);
+      if (!current() || !_networkPlayRequested || revision != seekRevision || isSeeking.value) {
+        if (current()) _relayAttempted = false;
+        return;
+      }
+      PlaybackDiagnostics.record('启用兼容读取');
+      _lastDiagnosticError = null;
+      _diagnosticStartPosition = start ?? Duration.zero;
+      _startupTimer ??= Stopwatch();
+      _startupTimer?.start();
+      await player.open(Media(url, start: start, extras: media.extras), play: true);
+      opened = true;
+      if (!current() || _startupTimer == null || !_networkPlayRequested ||
+          revision != seekRevision) return;
+      _relayDeadline = Timer(const Duration(seconds: 15), () {
+        if (!current() || _startupTimer == null || !_networkPlayRequested ||
+            revision != seekRevision || isSeeking.value) return;
+        PlaybackDiagnostics.record('兼容读取超时');
+        SmartDialog.showToast('音视频加载超时，请重新打开视频');
+        unawaited(pause());
+      });
+    } catch (_) {
+      if (current()) {
+        PlaybackDiagnostics.record('兼容读取启动失败');
+        SmartDialog.showToast('当前视频暂时无法连接');
+        if (_networkPlayRequested && revision == seekRevision) unawaited(pause());
+      }
+    } finally {
+      if (!opened) {
+        relay.close();
+        if (identical(_relay, relay)) _relay = null;
+      }
+      if (identical(_switchingBackupSource, source)) _switchingBackupSource = null;
+    }
+  }
+
   Future<void> _retryNetworkSource(
     NetworkSource failedSource, {
     Duration? resumePosition,
@@ -1487,6 +1559,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final media = _lastBackupMedia;
     if (media == null) return;
     if (_backupSourceIndex >= failedSource.backups.length) {
+      if (_sawTlsFailure && !_relayAttempted && _videoType == VideoType.ugc &&
+          !failedSource.isRoaming && !isLive) {
+        await _openTlsFallback(failedSource, player, media, resumePosition);
+        return;
+      }
       if (_backupSourceIndex++ != failedSource.backups.length) return;
       PlaybackDiagnostics.record('备用播放地址已用尽');
       SmartDialog.showToast('备用播放地址均无法连接');
@@ -1677,6 +1754,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             !player.state.buffering &&
             position > _diagnosticStartPosition + const Duration(milliseconds: 100)) {
           _startupTimer = null;
+          _relayDeadline?.cancel();
+          if (_relay != null) PlaybackDiagnostics.record('兼容读取播放成功');
           PlaybackDiagnostics.record(
             '检测到播放进度推进 · 开始播放后 ${timer.elapsedMilliseconds} ms',
           );
@@ -1778,6 +1857,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             _recordBuffer(player);
           }
         }
+        if (_relay != null && !event.startsWith('Could not open codec')) return;
+        if (event.startsWith('tls:') && _videoType == VideoType.ugc &&
+            failedSource is NetworkSource && !failedSource.isRoaming) {
+          _sawTlsFailure = true;
+        }
         final tcpReadFailed = event.startsWith('tcp: ffurl_read returned ');
         final transportFailure = tlsHandshakeEnded ||
             event.startsWith('tls:') ||
@@ -1785,13 +1869,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             event.toLowerCase().contains('timed out') ||
             event.toLowerCase().contains('timeout') ||
             event.toLowerCase().contains('failed to resolve');
-        if ((hasBackups && transportFailure) ||
+        if (((hasBackups || _sawTlsFailure) && transportFailure) ||
             event.startsWith("Failed to open https://") ||
             event.startsWith("Can not open external file https://") ||
             tcpReadFailed) {
-          if (failedSource is NetworkSource && hasBackups) {
-            if (_retryTimer?.isActive == true || !_networkPlayRequested ||
-                identical(_switchingBackupSource, failedSource)) return;
+          if (failedSource is NetworkSource && (hasBackups || _sawTlsFailure)) {
+            if (_retryTimer?.isActive == true || !_networkPlayRequested) return;
             final failedAttempt = _backupSourceIndex;
             final failedPosition = position.value;
             final failedSeek = seekRevision;
@@ -1802,6 +1885,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               if (!identical(dataSource, failedSource) ||
                   !_networkPlayRequested ||
                   !identical(player, _videoPlayerController) ||
+                  identical(_switchingBackupSource, failedSource) ||
+                  _relay != null ||
                   _backupSourceIndex != failedAttempt ||
                   seekRevision != failedSeek ||
                   isSeeking.value ||
@@ -1821,7 +1906,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               } else if ((_startupTimer != null || buffered.value == 0) &&
                   position.value == failedPosition &&
                   (isBuffering.value ||
-                      (transportFailure && player.current.isEmpty))) {
+                      (transportFailure && (player.current.isEmpty || _sawTlsFailure)))) {
                 _retryNetworkSource(failedSource);
               }
             });
@@ -1876,6 +1961,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 移除事件监听
   void _removeListeners() {
+    _closeRelay();
     _cancelRecovery();
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
@@ -2030,6 +2116,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     _networkPlayRequested = false;
+    _relayDeadline?.cancel();
     _bufferingTimer = null;
     _cancelRecovery();
     await _videoPlayerController?.pause();

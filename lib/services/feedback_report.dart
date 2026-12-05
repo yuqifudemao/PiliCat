@@ -28,7 +28,10 @@ abstract final class FeedbackReport {
     r'连接超时|DNS 解析失败|解码器打开失败|媒体地址打开失败|其他播放器错误)$',
   );
   static final _buffer = RegExp(
-    r'^节点 (MCDN|Akamai|腾讯|阿里|B站|其他) · 缓存 (未知|\d{1,8})ms · 下载 (未知|\d{1,9}) KiB/s$',
+    r'^节点 (MCDN|Akamai|腾讯|阿里|B站|兼容|其他) · 缓存 (未知|\d{1,8})ms · 下载 (未知|\d{1,9}) KiB/s$',
+  );
+  static final _relay = RegExp(
+    r'^兼容读取 · (视频|音频) · (TLS 失败|连接失败|HTTP [2-5]\d{2})$',
   );
   static final _seek = RegExp(
     r'^跳转开始 · 剩余备用 \d{1,3} 条$|^跳转超时 · (切换备用线路|无可重载媒体|原线路重载)$',
@@ -39,10 +42,12 @@ abstract final class FeedbackReport {
 
   // Reconstruct known fields only. Even a normal exception may contain a URL.
   static String? event(String value) {
+    if (_relay.hasMatch(value)) return value;
     if (_playerError.hasMatch(value) || _buffer.hasMatch(value) || _seek.hasMatch(value)) {
       return value;
     }
     const labels = [
+      '启用兼容读取', '兼容读取超时', '兼容读取启动失败', '兼容读取播放成功',
       '备用探测失败', '跳转重载失败',
       '开始缓冲', '请求开始播放', '备用播放地址已用尽', '重试当前 CDN',
       '播放器打开媒体异常', '备用 CDN 打开失败', '播放中读流中断，尝试备用 CDN',
