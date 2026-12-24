@@ -849,7 +849,12 @@ class VideoDetailController extends GetxController
   int get currPosInMilliseconds =>
       defaultST?.inMilliseconds ?? plPlayerController.positionInMilliseconds;
   @override
-  Future<void> seekTo(Duration duration) => plPlayerController.seekTo(duration);
+  Future<void> seekTo(Duration duration, {bool userInitiated = true}) =>
+      plPlayerController.seekTo(duration);
+
+  @override
+  bool get canAutoSkip => !plPlayerController.processing &&
+      !plPlayerController.isSeeking.value && !plPlayerController.awaitingSeek;
 
   @override
   Widget buildItem(Object item, Animation<double> animation) {
@@ -879,7 +884,7 @@ class VideoDetailController extends GetxController
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
               text: item is SegmentModel
-                  ? '跳过: ${item.segmentType.shortTitle}'
+                  ? '跳过: ${item.shortTitle}'
                   : '上次看到第${(item as int) + 1}P，点击跳转',
               onTap: (_) {
                 if (item is int) {

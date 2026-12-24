@@ -199,6 +199,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   NetworkSource? _switchingBackupSource;
   final _stallWatch = PlaybackStallWatch();
   final _seekWatch = PlaybackSeekWatch();
+  bool get awaitingSeek => _seekWatch.waiting;
   final _backups = BackupSelector();
   PlaybackRelay? _relay;
   bool _sawTlsFailure = false;

@@ -366,6 +366,8 @@ abstract final class SettingBoxKey {
 }
 
 abstract final class LocalCacheKey {
+  static const String sponsorBlockServerList = 'sponsorBlockServerList',
+      sponsorBlockServerListTime = 'sponsorBlockServerListTime';
   static const String historyPause = 'historyPause',
       blackMids = 'blackMids',
       dynamicsBlockedMids = 'dynamicsBlockedMids',
