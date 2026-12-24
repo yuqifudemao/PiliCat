@@ -175,6 +175,9 @@ jobs:
       - name: Test player controls, download speed, and media selection
         run: >-
           flutter test --reporter expanded
+          test/sponsor_block_category_test.dart
+          test/sponsor_block_server_store_test.dart
+          test/sponsor_block_skip_test.dart
           test/http/media_http_profile_test.dart
           test/utils/media_url_diagnostics_test.dart
           test/utils/cdn_url_test.dart
