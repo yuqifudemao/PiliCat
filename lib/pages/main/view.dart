@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/floating_navigation_bar.dart';
 import 'package:PiliPlus/common/widgets/flutter/pop_scope.dart';
@@ -176,40 +177,58 @@ class _MainAppState extends PopScopeState<MainApp>
           ),
         );
       } else if (_mainController.enableMYBar) {
-        bottomNav = Obx(
-          () => NavigationBar(
-            maintainBottomViewPadding: true,
-            onDestinationSelected: _mainController.setIndex,
-            selectedIndex: _mainController.selectedIndex.value,
-            destinations: _mainController.navigationBars
-                .map(
-                  (e) => NavigationDestination(
-                    label: e.label,
-                    icon: _buildIcon(type: e),
-                    selectedIcon: _buildIcon(type: e, selected: true),
-                  ),
-                )
-                .toList(),
+        bottomNav = ListenableBuilder(
+          listenable: skins,
+          builder: (_, _) => skinSurface(
+            'bar',
+            Obx(
+              () => NavigationBar(
+                backgroundColor: skins.current?.enabled.contains('bar') == true
+                    ? Colors.transparent
+                    : null,
+                maintainBottomViewPadding: true,
+                onDestinationSelected: _mainController.setIndex,
+                selectedIndex: _mainController.selectedIndex.value,
+                destinations: _mainController.navigationBars
+                    .map(
+                      (e) => NavigationDestination(
+                        label: e.label,
+                        icon: _buildIcon(type: e),
+                        selectedIcon: _buildIcon(type: e, selected: true),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
           ),
         );
       } else {
-        bottomNav = Obx(
-          () => BottomNavigationBar(
-            currentIndex: _mainController.selectedIndex.value,
-            onTap: _mainController.setIndex,
-            iconSize: 16,
-            selectedFontSize: 12,
-            unselectedFontSize: 12,
-            type: .fixed,
-            items: _mainController.navigationBars
-                .map(
-                  (e) => BottomNavigationBarItem(
-                    label: e.label,
-                    icon: _buildIcon(type: e),
-                    activeIcon: _buildIcon(type: e, selected: true),
-                  ),
-                )
-                .toList(),
+        bottomNav = ListenableBuilder(
+          listenable: skins,
+          builder: (_, _) => skinSurface(
+            'bar',
+            Obx(
+              () => BottomNavigationBar(
+                backgroundColor: skins.current?.enabled.contains('bar') == true
+                    ? Colors.transparent
+                    : null,
+                currentIndex: _mainController.selectedIndex.value,
+                onTap: _mainController.setIndex,
+                iconSize: 16,
+                selectedFontSize: 12,
+                unselectedFontSize: 12,
+                type: .fixed,
+                items: _mainController.navigationBars
+                    .map(
+                      (e) => BottomNavigationBarItem(
+                        label: e.label,
+                        icon: _buildIcon(type: e),
+                        activeIcon: _buildIcon(type: e, selected: true),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
           ),
         );
       }
@@ -375,7 +394,10 @@ class _MainAppState extends PopScopeState<MainApp>
     child = Material(
       child: Pref.enableGradientBg
           ? Stack(
-              children: [Positioned.fill(child: _gradientBg()), mainLayout],
+              children: [
+                Positioned.fill(child: _gradientBg()),
+                mainLayout,
+              ],
             )
           : mainLayout,
     );
@@ -418,7 +440,15 @@ class _MainAppState extends PopScopeState<MainApp>
   }
 
   Widget _buildIcon({required NavigationBarType type, bool selected = false}) {
-    final icon = selected ? type.selectIcon : type.icon;
+    final icon = skinIcon(
+      switch (type) {
+        NavigationBarType.home => 'icon_home',
+        NavigationBarType.dynamics => 'icon_following',
+        NavigationBarType.mine => 'icon_profile',
+      },
+      selected ? type.selectIcon : type.icon,
+      selected: selected,
+    );
     return type == .dynamics
         ? Obx(
             () {

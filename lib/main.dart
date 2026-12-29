@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/build_config.dart';
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/common/widgets/back_detector.dart';
@@ -112,6 +113,7 @@ void main() async {
     _initTmpPath(),
     CacheManager.ensureInitialized(),
     FontUtils.init(),
+    skins.init(),
   ]);
   Get
     ..lazyPut(AccountService.new)

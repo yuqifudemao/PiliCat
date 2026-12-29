@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/flutter/list_tile.dart';
@@ -95,7 +96,7 @@ class _MediaPageState extends CommonPageState<MinePage>
                   padding: const .only(bottom: 150),
                   physics: const AlwaysScrollableScrollPhysics(),
                   children: [
-                    _buildUserInfo(theme, secondary),
+                    skinSurface('profile', _buildUserInfo(theme, secondary)),
                     _buildActions(secondary),
                     for (final tab in controller.mineTabs)
                       switch (tab) {

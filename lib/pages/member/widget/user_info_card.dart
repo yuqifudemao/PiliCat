@@ -1,3 +1,4 @@
+import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/avatars.dart';
@@ -622,19 +623,27 @@ class UserInfoCard extends StatelessWidget {
       crossAxisAlignment: .start,
       children: [
         HeaderLayoutWidget(
-          header: imgUrls != null && imgUrls.isNotEmpty
-              ? _buildCollectionHeader(context, scheme, isLight, imgUrls, width)
-              : _buildHeader(
-                  context,
-                  isLight,
-                  width,
-                  (isLight
-                          ? images.imgUrl
-                          : images.nightImgurl.isNullOrEmpty
-                          ? images.imgUrl
-                          : images.nightImgurl)
-                      .http2https,
-                ),
+          header: _personalHeader(
+            imgUrls != null && imgUrls.isNotEmpty
+                ? _buildCollectionHeader(
+                    context,
+                    scheme,
+                    isLight,
+                    imgUrls,
+                    width,
+                  )
+                : _buildHeader(
+                    context,
+                    isLight,
+                    width,
+                    (isLight
+                            ? images.imgUrl
+                            : images.nightImgurl.isNullOrEmpty
+                            ? images.imgUrl
+                            : images.nightImgurl)
+                        .http2https,
+                  ),
+          ),
           avatar: _buildAvatar(scheme),
           actions: _buildRight(scheme),
         ),
@@ -646,6 +655,13 @@ class UserInfoCard extends StatelessWidget {
       ],
     );
   }
+
+  Widget _personalHeader(Widget original) => isOwner
+      ? SizedBox(
+          height: kHeaderHeight,
+          child: skinSurface('profile', original, replace: true),
+        )
+      : original;
 
   Widget _buildCollectionHeader(
     BuildContext context,

@@ -1,3 +1,4 @@
+import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/common/widgets/scroll_physics.dart' show tabBarView;
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamics_type.dart';
@@ -44,10 +45,13 @@ class _DynamicsPageState extends CommonPageState<DynamicsPage>
             ),
           ),
           onPressed: () => CreateDynPanel.onCreateDyn(context),
-          icon: Icon(
-            Icons.add,
-            size: 18,
-            color: colorScheme.onSecondaryContainer,
+          icon: skinIcon(
+            'publish',
+            Icon(
+              Icons.add,
+              size: 18,
+              color: colorScheme.onSecondaryContainer,
+            ),
           ),
         ),
       );

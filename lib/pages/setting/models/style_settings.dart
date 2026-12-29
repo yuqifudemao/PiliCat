@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:PiliPlus/pages/skins/view.dart';
 import 'package:PiliPlus/common/widgets/color_palette.dart';
 import 'package:PiliPlus/common/widgets/custom_toast.dart';
 import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
@@ -51,6 +52,14 @@ import 'package:material_ui/material_ui.dart' hide StatefulBuilder;
 import 'package:path/path.dart' as path;
 
 List<SettingsModel> get styleSettings => [
+  NormalModel(
+    leading: const Icon(Icons.style_outlined),
+    title: '界面装扮',
+    subtitle: '在线装扮、导入装扮包、预览与部件设置',
+    onTap: (context, _) => Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const SkinsPage()),
+    ),
+  ),
   if (PlatformUtils.isDesktop) ...[
     const SwitchModel(
       title: '显示窗口标题栏',

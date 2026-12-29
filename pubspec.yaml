@@ -278,6 +278,7 @@ flutter:
 
   assets:
     - assets/sponsor_block_servers.json
+    - assets/skin_catalog.json
     - path: assets/images/
     - path: assets/images/logo/
     - path: assets/images/logo/ico/
