@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import 'package:PiliPlus/common/widgets/glass_track.dart';
 import 'package:PiliPlus/pages/skins/store.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:material_ui/material_ui.dart';
@@ -87,28 +88,21 @@ class FloatingNavigationBar extends StatelessWidget {
         width: destinations.length * _kIndicatorWidth,
         child: ListenableBuilder(
           listenable: skins,
-          builder: (_, child) => DecoratedBox(
-            decoration: ShapeDecoration(
-              image: skins.current?.enabled.contains('bar') == true
-                  ? skinImage(skins.current!, 'bar')
-                  : null,
-              color: ElevationOverlay.applySurfaceTint(
-                backgroundColor ??
-                    navigationBarTheme.backgroundColor ??
-                    defaults.backgroundColor!,
-                surfaceTintColor ??
-                    navigationBarTheme.surfaceTintColor ??
-                    defaults.surfaceTintColor,
-                elevation ??
-                    navigationBarTheme.elevation ??
-                    defaults.elevation!,
-              ),
-              shape: RoundedSuperellipseBorder(
-                side: defaults.borderSide,
-                borderRadius: _kBorderRadius,
-              ),
-            ),
-            child: child,
+          builder: (_, child) => GlassTrack(
+            index: selectedIndex,
+            count: destinations.length,
+            onSelect: onDestinationSelected,
+            canSelect: (i) => switch (destinations[i]) {
+              FloatingNavigationDestination(:final enabled) => enabled,
+              _ => true,
+            },
+            image: skins.current?.enabled.contains('bar') == true
+                ? skinImage(skins.current!, 'bar')
+                : null,
+            color: backgroundColor ?? navigationBarTheme.backgroundColor,
+            shadow: shadowColor,
+            tint: indicatorColor,
+            child: child!,
           ),
           child: Padding(
             padding: _kIndicatorPadding,
@@ -127,7 +121,7 @@ class FloatingNavigationBar extends StatelessWidget {
                           totalNumberOfDestinations: destinations.length,
                           selectedAnimation: animation,
                           labelBehavior: effectiveLabelBehavior,
-                          indicatorColor: indicatorColor,
+                          indicatorColor: Colors.transparent,
                           indicatorShape: indicatorShape,
                           overlayColor: overlayColor,
                           onTap: _handleTap(i),
