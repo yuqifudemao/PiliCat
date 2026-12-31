@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:PiliPlus/pages/skins/store.dart';
+import 'package:PiliPlus/pages/mine/widgets/profile_skin.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/floating_navigation_bar.dart';
 import 'package:PiliPlus/common/widgets/flutter/pop_scope.dart';
@@ -386,10 +387,48 @@ class _MainAppState extends PopScopeState<MainApp>
       padding = .only(top: _padding.top, right: _padding.right);
     }
 
+    // MainLayout reserves the safe area outside the page. Paint only that
+    // strip so a profile theme never leaks into the home or dynamic feeds.
+    final body = Padding(padding: padding, child: child);
     final mainLayout = MainLayout(
       sideBar: sideBar,
       bottomNav: bottomNav,
-      body: Padding(padding: padding, child: child),
+      body: padding.top <= 0
+          ? body
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: padding.top,
+                  child: IgnorePointer(
+                    child: ListenableBuilder(
+                      listenable: skins,
+                      builder: (_, _) {
+                        final skin = activeProfileSkin;
+                        if (skin == null) return const SizedBox.shrink();
+                        return Obx(
+                          () =>
+                              _mainController.navigationBars.elementAtOrNull(
+                                    _mainController.selectedIndex.value,
+                                  ) ==
+                                  NavigationBarType.mine
+                              ? ProfileBackdrop(
+                                  skin: skin,
+                                  safeArea: true,
+                                  child: const SizedBox.expand(),
+                                )
+                              : const SizedBox.shrink(),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                body,
+              ],
+            ),
     );
     child = Material(
       child: Pref.enableGradientBg

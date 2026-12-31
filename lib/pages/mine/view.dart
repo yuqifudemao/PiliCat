@@ -15,6 +15,7 @@ import 'package:PiliPlus/pages/home/view.dart';
 import 'package:PiliPlus/pages/login/controller.dart';
 import 'package:PiliPlus/pages/main/controller.dart';
 import 'package:PiliPlus/pages/mine/controller.dart';
+import 'package:PiliPlus/pages/mine/widgets/profile_skin.dart';
 import 'package:PiliPlus/pages/mine/widgets/fav_item.dart';
 import 'package:PiliPlus/pages/mine/widgets/history_item.dart';
 import 'package:PiliPlus/pages/mine/widgets/later_item.dart';
@@ -77,12 +78,20 @@ class _MediaPageState extends CommonPageState<MinePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    return ListenableBuilder(
+      listenable: skins,
+      builder: (context, _) => _page(activeProfileSkin),
+    );
+  }
+
+  Widget _page(InstalledSkin? skin) {
     final secondary = theme.colorScheme.secondary;
-    return Column(
+    final info = _buildUserInfo(theme, secondary);
+    final page = Column(
       children: [
         Padding(
-          padding: const .symmetric(vertical: 10),
-          child: _buildHeaderActions,
+          padding: EdgeInsets.symmetric(vertical: skin == null ? 10 : 6),
+          child: _buildHeaderActions(skin != null),
         ),
         Expanded(
           child: Material(
@@ -96,8 +105,19 @@ class _MediaPageState extends CommonPageState<MinePage>
                   padding: const .only(bottom: 150),
                   physics: const AlwaysScrollableScrollPhysics(),
                   children: [
-                    skinSurface('profile', _buildUserInfo(theme, secondary)),
-                    _buildActions(secondary),
+                    if (skin == null) ...[
+                      info,
+                      _buildActions(secondary),
+                    ] else ...[
+                      ProfileCover(
+                        image: ResizeImage(
+                          FileImage(skin.file('profile')),
+                          width: 1200,
+                        ),
+                        child: info,
+                      ),
+                      ProfileShortcuts(actions: controller.list),
+                    ],
                     for (final tab in controller.mineTabs)
                       switch (tab) {
                         .favorite => Obx(_buildFav),
@@ -113,6 +133,7 @@ class _MediaPageState extends CommonPageState<MinePage>
         ),
       ],
     );
+    return skin == null ? page : ProfileBackdrop(skin: skin, child: page);
   }
 
   Widget _buildActions(Color primary) {
@@ -149,10 +170,18 @@ class _MediaPageState extends CommonPageState<MinePage>
     );
   }
 
-  Widget get _buildHeaderActions {
+  Widget _buildHeaderActions(bool decorated) {
     const iconSize = 22.0;
     const padding = EdgeInsets.all(8);
-    const style = ButtonStyle(tapTargetSize: .shrinkWrap);
+    final style = ButtonStyle(
+      tapTargetSize: .shrinkWrap,
+      backgroundColor: decorated
+          ? WidgetStatePropertyAll(
+              Colors.white.withValues(alpha: theme.isDark ? 0.13 : 0.55),
+            )
+          : null,
+      shape: decorated ? const WidgetStatePropertyAll(CircleBorder()) : null,
+    );
     return PlayerBar(
       left: widget.showBackBtn
           ? const Padding(
@@ -237,11 +266,15 @@ class _MediaPageState extends CommonPageState<MinePage>
       fontWeight: FontWeight.bold,
     );
     final labelStyle = theme.textTheme.labelMedium!.copyWith(
-      color: theme.colorScheme.outline,
+      color: activeProfileSkin == null
+          ? theme.colorScheme.outline
+          : theme.colorScheme.onSurfaceVariant,
     );
     final coinLabelStyle = TextStyle(
       fontSize: theme.textTheme.labelMedium!.fontSize,
-      color: theme.colorScheme.outline,
+      color: activeProfileSkin == null
+          ? theme.colorScheme.outline
+          : theme.colorScheme.onSurfaceVariant,
     );
     final coinValStyle = TextStyle(
       fontSize: theme.textTheme.labelMedium!.fontSize,
@@ -251,7 +284,7 @@ class _MediaPageState extends CommonPageState<MinePage>
     return Obx(() {
       final userInfo = controller.userInfo.value;
       final levelInfo = userInfo.levelInfo;
-      final hasLevel = levelInfo != null;
+      final nextExp = levelInfo?.nextExp ?? 0;
       final isVip = userInfo.vipStatus != null && userInfo.vipStatus! > 0;
       final userStat = controller.userStat.value;
       return Column(
@@ -317,7 +350,10 @@ class _MediaPageState extends CommonPageState<MinePage>
                               userInfo.uname ?? '点击登录',
                               style: theme.textTheme.titleMedium!.copyWith(
                                 height: 1,
-                                color: isVip && userInfo.vipType == 2
+                                color:
+                                    activeProfileSkin == null &&
+                                        isVip &&
+                                        userInfo.vipType == 2
                                     ? theme.colorScheme.vipColor
                                     : null,
                               ),
@@ -364,8 +400,11 @@ class _MediaPageState extends CommonPageState<MinePage>
                         constraints: const BoxConstraints(maxWidth: 225),
                         child: LinearProgressIndicator(
                           minHeight: 2.25,
-                          value: hasLevel
-                              ? levelInfo.currentExp! / levelInfo.nextExp!
+                          value: nextExp > 0
+                              ? ((levelInfo?.currentExp ?? 0) / nextExp).clamp(
+                                  0.0,
+                                  1.0,
+                                )
                               : 0,
                           backgroundColor: theme.colorScheme.outline.withValues(
                             alpha: 0.4,
@@ -524,22 +563,16 @@ class _MediaPageState extends CommonPageState<MinePage>
         if (response == null || response.isEmpty) {
           return const SizedBox.shrink();
         }
-        child = SizedBox(
-          height: 180,
-          child: ListView.separated(
-            itemCount: response.length,
-            controller: tabCtr.scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const .only(left: 20, top: 10, right: 20),
-            itemBuilder: (context, index) {
-              if (index == response.length - 1) {
-                tabCtr.onLoadMore();
-              }
-              return SizedBox(width: 180, child: itemBuilder(response[index]));
-            },
-            scrollDirection: .horizontal,
-            separatorBuilder: (_, _) => const SizedBox(width: 14),
-          ),
+        child = ProfileShelf(
+          decorated: activeProfileSkin != null,
+          controller: tabCtr.scrollController,
+          itemCount: response.length,
+          itemBuilder: (context, index) {
+            if (index == response.length - 1) {
+              tabCtr.onLoadMore();
+            }
+            return itemBuilder(response[index]);
+          },
         );
       case Error(:final errMsg):
         if (errMsg == null) return const SizedBox.shrink();
@@ -549,17 +582,19 @@ class _MediaPageState extends CommonPageState<MinePage>
         );
     }
     final secondary = theme.colorScheme.secondary;
-    return Column(
+    final decorated = activeProfileSkin != null;
+    final contents = Column(
       children: [
-        Divider(
-          height: 20,
-          color: theme.colorScheme.outline.withValues(alpha: 0.1),
-        ),
+        if (!decorated)
+          Divider(
+            height: 20,
+            color: theme.colorScheme.outline.withValues(alpha: 0.1),
+          ),
         ListTile(
           dense: true,
           onTap: onPushDetail,
           title: Padding(
-            padding: const EdgeInsets.only(left: 10),
+            padding: EdgeInsets.only(left: decorated ? 0 : 10),
             child: Text.rich(
               TextSpan(
                 children: [
@@ -592,5 +627,6 @@ class _MediaPageState extends CommonPageState<MinePage>
         child,
       ],
     );
+    return decorated ? ProfilePanel(child: contents) : contents;
   }
 }

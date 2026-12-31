@@ -64,6 +64,8 @@ class FavFolderItem extends StatelessWidget {
           ),
           Text(
             ' 共${item.mediaCount}条视频 · ${BiliUtils.isPublicFavText(item.attr)}',
+            maxLines: 1,
+            overflow: .ellipsis,
             style: theme.textTheme.labelSmall!.copyWith(
               color: theme.colorScheme.outline,
             ),
